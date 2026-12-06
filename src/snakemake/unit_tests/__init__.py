@@ -1,4 +1,6 @@
 from itertools import groupby
+import json
+import os
 from pathlib import Path
 import shutil
 from snakemake.common.misc import async_run
@@ -31,8 +33,29 @@ class RuleTest:
         return self.path / "expected"
 
 
+def _normalize_path(file_path, rundir):
+    abs_path = Path(os.path.normpath(Path(file_path).absolute()))
+    if rundir is not None:
+        abs_rundir = Path(os.path.normpath(Path(rundir).absolute()))
+        try:
+            return abs_path.relative_to(abs_rundir)
+        except ValueError:
+            pass
+        try:
+            return abs_path.resolve().relative_to(abs_rundir.resolve())
+        except ValueError:
+            pass
+    return abs_path
+
+
 def generate(
-    dag, path: Path, deploy=None, snakefile=None, configfiles=None, rundir=None
+    dag,
+    path: Path,
+    deploy=None,
+    snakefile=None,
+    configfiles=None,
+    rundir=None,
+    config_args=None,
 ):
     """Generate unit tests from given dag at a given path."""
     logger.info("Generating unit tests for each rule...")
@@ -68,6 +91,7 @@ def generate(
         trim_blocks=True,
         lstrip_blocks=True,
     )
+    env.filters["py_str"] = lambda value: json.dumps(str(value), ensure_ascii=False)
 
     path.mkdir(parents=True, exist_ok=True)
 
@@ -113,13 +137,18 @@ def generate(
                     print(
                         env.get_template("ruletest.py.jinja2").render(
                             version=__version__,
-                            ruletest=RuleTest(job, path.absolute().relative_to(rundir)),
+                            ruletest=RuleTest(job, _normalize_path(path, rundir)),
                             deploy=deploy,
-                            snakefile=Path(snakefile).absolute().relative_to(rundir),
+                            snakefile=(
+                                _normalize_path(snakefile, rundir)
+                                if snakefile is not None
+                                else None
+                            ),
                             configfiles=[
-                                Path(config).absolute().relative_to(rundir)
-                                for config in configfiles
+                                _normalize_path(config, rundir)
+                                for config in (configfiles or [])
                             ],
+                            config_args=config_args or [],
                         ),
                         file=test,
                     )

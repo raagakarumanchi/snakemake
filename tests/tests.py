@@ -2182,6 +2182,107 @@ def test_generate_unit_tests():
     )
 
 
+def test_generate_unit_tests_config_args(tmp_path):
+    (tmp_path / "Snakefile").write_text("""
+from pathlib import Path
+
+rule a:
+    input:
+        config.get("source", "default.txt"),
+    output:
+        "out.txt",
+    run:
+        content = Path(input[0]).read_text()
+        label = config.get("label", "")
+        Path(output[0]).write_text(f"{content}:{label}")
+""")
+    (tmp_path / "chosen.txt").write_text("x")
+    (tmp_path / "default.txt").write_text("y")
+
+    config_args = ["source=chosen.txt", 'label="quoted value"']
+    sp.check_call(
+        [sys.executable, "-m", "snakemake", "-c1", "--config", *config_args],
+        cwd=tmp_path,
+    )
+    sp.check_call(
+        [
+            sys.executable,
+            "-m",
+            "snakemake",
+            "-c1",
+            "--config",
+            *config_args,
+            "--generate-unit-tests",
+        ],
+        cwd=tmp_path,
+    )
+
+    generated_test = (tmp_path / ".tests" / "unit" / "test_a.py").read_text()
+    assert '"--config"' in generated_test
+    assert '"source=chosen.txt"' in generated_test
+
+    sp.check_call([sys.executable, "-m", "pytest", ".tests/unit", "-vs"], cwd=tmp_path)
+
+
+def test_generate_unit_tests_external_paths(tmp_path):
+    wf = tmp_path / "wf"
+    cfg = tmp_path / "cfg"
+    wf.mkdir()
+    cfg.mkdir()
+
+    snakefile = wf / "Snakefile"
+    snakefile.write_text("""
+from pathlib import Path
+
+rule a:
+    input:
+        config["source"],
+    output:
+        "out.txt",
+    run:
+        Path(output[0]).write_text(Path(input[0]).read_text())
+""")
+    configfile = cfg / "config.yaml"
+    configfile.write_text("source: chosen.txt\n")
+
+    for name, sf_arg, cf_arg in [
+        ("run_abs", str(snakefile.resolve()), str(configfile.resolve())),
+        ("run_rel", "../wf/Snakefile", "../cfg/config.yaml"),
+    ]:
+        rundir = tmp_path / name
+        rundir.mkdir()
+        (rundir / "chosen.txt").write_text("x")
+
+        base_cmd = [
+            sys.executable,
+            "-m",
+            "snakemake",
+            "-c1",
+            "--snakefile",
+            sf_arg,
+            "--configfile",
+            cf_arg,
+        ]
+        sp.check_call(base_cmd, cwd=rundir)
+        sp.check_call(base_cmd + ["--generate-unit-tests"], cwd=rundir)
+
+        generated_test = (rundir / ".tests" / "unit" / "test_a.py").read_text()
+        assert "../wf/Snakefile" not in generated_test
+        assert "../cfg/config.yaml" not in generated_test
+
+        sf_match = re.search(r'"--snakefile",\s*"([^"]+)"', generated_test)
+        cf_match = re.search(r'"--configfile",\s*"([^"]+)"', generated_test)
+        assert sf_match is not None and cf_match is not None
+        assert Path(sf_match.group(1)).is_absolute()
+        assert Path(cf_match.group(1)).is_absolute()
+        assert Path(sf_match.group(1)).resolve() == snakefile.resolve()
+        assert Path(cf_match.group(1)).resolve() == configfile.resolve()
+
+        sp.check_call(
+            [sys.executable, "-m", "pytest", ".tests/unit", "-vs"], cwd=rundir
+        )
+
+
 def test_paramspace():
     run(dpath("test_paramspace"))
 
